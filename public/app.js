@@ -783,10 +783,39 @@ async function renderBio(handle) {
   }
 }
 
+
+/* ---------- Short-link redirect (#/r/<slug>) ---------- */
+async function renderRedirect(slug) {
+  document.title = 'Redirecting · LinkForge';
+  $('#app').innerHTML = `<main class="card narrow" style="margin:12vh auto;text-align:center"><h1>LinkForge</h1><p class="muted">Opening your link…</p></main>`;
+  try {
+    let destination = null;
+    if (DEMO) {
+      Demo.init();
+      const link = Demo.data.links.find(l => l.slug === slug.toLowerCase());
+      if (!link || link.disabled) throw new Error('not found');
+      if (link.expiresAt && new Date(link.expiresAt) < new Date()) throw new Error('expired');
+      if (link.maxClicks && link.clickCount >= link.maxClicks) throw new Error('click limit reached');
+      link.clickCount = (link.clickCount || 0) + 1;
+      Demo.data.clicks.push({ linkId: link.id, slug: link.slug, at: new Date().toISOString(), visitor: 'demo-visitor', referrer: document.referrer || 'direct', device: /Mobi/.test(navigator.userAgent) ? 'mobile' : 'desktop', os: '', browser: '', country: '', source: location.hash.includes('src=qr') ? 'qr' : 'link', variant: '', bot: false });
+      Demo.save();
+      destination = link.destination;
+    } else {
+      destination = location.origin + '/' + encodeURIComponent(slug);
+    }
+    $('#app').innerHTML = `<main class="card narrow" style="margin:12vh auto;text-align:center"><h1>LinkForge</h1><p class="muted">Redirecting to</p><p style="word-break:break-all"><a href="${esc(destination)}">${esc(destination)}</a></p></main>`;
+    setTimeout(() => location.replace(destination), 350);
+  } catch (e) {
+    $('#app').innerHTML = `<main class="card narrow" style="margin:12vh auto;text-align:center"><h1>Link not found</h1><p class="muted">This short link does not exist, expired, or reached its click limit.</p><a class="btn primary" href="#/">Create yours free</a></main>`;
+  }
+}
+
 /* ---------- Router ---------- */
 function route() {
   const hash = location.hash || '#/';
   const bioMatch = hash.match(/^#\/bio\/([a-z0-9_.-]+)/i) || location.pathname.match(/^\/@([a-z0-9_.-]+)/i);
+  const redirMatch = hash.match(/^#\/r\/([a-z0-9_-]+)/i);
+  if (redirMatch) return renderRedirect(redirMatch[1].toLowerCase());
   if (bioMatch) return renderBio(bioMatch[1].toLowerCase());
   if (hash.startsWith('#/login')) return renderAuth('login');
   if (hash.startsWith('#/register')) return renderAuth('register');
