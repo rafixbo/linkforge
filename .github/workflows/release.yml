@@ -1,0 +1,36 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+  packages: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm run lint
+      - run: npm test
+      - name: Package tarball
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          tar --exclude=.git --exclude=data --exclude=dist -czf "dist/linkforge-v${VERSION}.tar.gz" .
+          cd dist && sha256sum "linkforge-v${VERSION}.tar.gz" > SHA256SUMS.txt
+      - name: Build and push Docker image
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          IMAGE="ghcr.io/${{ github.repository }}"
+          docker build -t "$IMAGE:${{ github.ref_name }}" -t "$IMAGE:latest" .
+          docker push "$IMAGE:${{ github.ref_name }}"
+          docker push "$IMAGE:latest"
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/linkforge-*.tar.gz
+            dist/SHA256SUMS.txt
+          generate_release_notes: true

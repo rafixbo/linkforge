@@ -1,0 +1,10 @@
+services:
+  linkforge:
+    build: .
+    ports:
+      - "4322:4322"
+    volumes:
+      - linkforge-data:/data
+    restart: unless-stopped
+volumes:
+  linkforge-data:
