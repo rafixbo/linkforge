@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.1 — 2026-12-17
+- Fix Docker data volume ownership so the non-root server can write its data file (CI Docker smoke test).
+
 ## 1.0.0 — 2026-12-17
 - Unlimited short links with custom slugs, bulk creation, CSV/JSON import
   (Bitly-style columns), tags, campaigns and UTM builder.
