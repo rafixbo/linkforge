@@ -154,7 +154,7 @@ in one JSON file on your server; nothing phones home.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Tests: `npm test` (41 tests),
+See [CONTRIBUTING.md](CONTRIBUTING.md). Tests: `npm test` (47 tests),
 lint: `npm run lint`.
 
 ## License

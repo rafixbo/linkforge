@@ -1,6 +1,6 @@
 {
   "name": "linkforge",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Self-hosted link platform: unlimited short links, link-in-bio pages, QR codes and privacy-friendly click analytics in one zero-dependency app.",
   "license": "MIT",
   "private": true,

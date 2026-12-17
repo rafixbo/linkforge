@@ -14,7 +14,7 @@ function load() { const store = new Store(DATA); if (seedDemo(store.db)) store.s
 function owner(store) { return store.db.users[0]; }
 
 const commands = {
-  version() { console.log('linkforge 1.0.0'); },
+  version() { console.log('linkforge 1.0.2'); },
   doctor() {
     const store = load();
     console.log(JSON.stringify({ ok: true, node: process.version, dataFile: DATA, users: store.db.users.length, links: store.db.links.filter(l => !l.deletedAt).length, pages: store.db.pages.length, clicks: store.db.clicks.length }, null, 2));

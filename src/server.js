@@ -160,7 +160,7 @@ function createApp({ dataFile = process.env.LINKFORGE_DATA || path.join(__dirnam
       const pathname = decodeURIComponent(url.pathname);
       const method = req.method;
 
-      if (pathname === '/api/health') return ok(res, { ok: true, name: 'LinkForge', version: '1.0.0', links: db.links.filter(l => !l.deletedAt).length, pages: db.pages.length });
+      if (pathname === '/api/health') return ok(res, { ok: true, name: 'LinkForge', version: '1.0.2', links: db.links.filter(l => !l.deletedAt).length, pages: db.pages.length });
       if (pathname.startsWith('/api/')) {
         if (!rateLimit(req, 'api', 600)) return fail(res, 429, 'Too many requests');
         const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readBody(req) : {};

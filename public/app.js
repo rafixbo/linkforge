@@ -98,7 +98,33 @@ const Demo = {
         tokens: [], webhooks: [], domains: [] };
       this.save();
     }
-    for (const l of this.data.links) l.shortUrl = location.origin + location.pathname + '#/r/' + l.slug;
+    for (const l of this.data.links) { l.shortUrl = location.origin + location.pathname + '#/r/' + l.slug; l.state = this.linkState(l); }
+  },
+  linkState(link) {
+    if (link.disabled) return 'disabled';
+    if (link.oneTime && link.burnedAt) return 'burned';
+    if (link.startsAt && new Date(link.startsAt) > new Date()) return 'scheduled';
+    if (link.expiresAt && new Date(link.expiresAt) <= new Date()) return 'expired';
+    if (link.maxClicks && (link.clickCount || 0) >= link.maxClicks) return 'exhausted';
+    return 'active';
+  },
+  normalizeDestination(input) {
+    const raw = String(input || '').trim();
+    if (!raw) throw new Error('Destination URL is required');
+    if (/^(javascript|data|vbscript|file):/i.test(raw)) throw new Error('That URL scheme is not allowed');
+    const withScheme = /^[a-z][a-z0-9+.-]*:/i.test(raw) ? raw : 'https://' + raw;
+    let url;
+    try { url = new URL(withScheme); } catch { throw new Error('Destination is not a valid URL'); }
+    if (!['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol)) throw new Error('Only http, https, mailto and tel links are allowed');
+    if ((url.protocol === 'http:' || url.protocol === 'https:') && !url.hostname.includes('.') && url.hostname !== 'localhost')
+      throw new Error('Destination host looks incomplete');
+    return url.toString();
+  },
+  validateSlug(slug) {
+    const reserved = ['api', 'app', 'admin', 'login', 'register', 'r', 's', 'bio', 'links', 'pages', 'settings', 'analytics', 'import', 'export'];
+    if (!/^[a-z0-9][a-z0-9_-]{1,63}$/.test(slug) || reserved.includes(slug))
+      throw new Error('Slug must be 2-64 chars: lowercase letters, numbers, - or _ (and not reserved)');
+    return slug;
   },
   save() { try { localStorage.setItem('linkforge-demo-v1', JSON.stringify(this.data)); } catch { /* private mode */ } },
   aggregate(clicks, days = 30) {
@@ -118,13 +144,34 @@ const Demo = {
     if (route === '/api/dashboard') return { totals: { links: this.data.links.length, pages: this.data.pages.length, clicks: this.data.clicks.length, active: this.data.links.length }, analytics: this.aggregate(this.data.clicks, Number(params.get('days') || 30)), topLinks: [...this.data.links].sort((a, b) => b.clickCount - a.clickCount).slice(0, 8) };
     if (route === '/api/links' && method === 'GET') {
       const q = (params.get('q') || '').toLowerCase();
-      const links = this.data.links.filter(l => !q || [l.title, l.slug, l.destination].join(' ').toLowerCase().includes(q));
+      const tag = params.get('tag') || ''; const campaign = params.get('campaign') || '';
+      const sort = params.get('sort') || 'newest';
+      let links = this.data.links.filter(l => !q || [l.title, l.slug, l.destination, ...(l.tags || [])].join(' ').toLowerCase().includes(q));
+      if (tag) links = links.filter(l => (l.tags || []).includes(tag));
+      if (campaign) links = links.filter(l => l.campaign === campaign);
+      links = [...links];
+      if (sort === 'clicks') links.sort((a, b) => (b.clickCount || 0) - (a.clickCount || 0));
+      else if (sort === 'title') links.sort((a, b) => String(a.title).localeCompare(String(b.title)));
+      else links.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      for (const l of links) l.state = this.linkState(l);
       return { links, tags: [...new Set(this.data.links.flatMap(l => l.tags || []))], campaigns: [...new Set(this.data.links.map(l => l.campaign).filter(Boolean))] };
     }
+    if ((route === '/api/links/bulk' || route === '/api/links/import') && method === 'POST') {
+      const rows = route.endsWith('/bulk') ? this.parseBulk(body.text) : this.parseImport(body.text, body.format);
+      const created = []; const errors = [];
+      for (const row of rows.slice(0, 1000)) {
+        try { created.push((await this.handle('POST', '/api/links', row)).link); }
+        catch (e) { errors.push({ row, error: e.message }); }
+      }
+      // Bulk UI accepts an array or a count; import UI expects a count.
+      return route.endsWith('/bulk') ? { created, errors } : { created: created.length, errors, links: created };
+    }
     if (route === '/api/links' && method === 'POST') {
-      const slug = (body.slug || Math.random().toString(36).slice(2, 8)).toLowerCase();
+      const destination = this.normalizeDestination(body.destination || body.url);
+      const slug = this.validateSlug(String(body.slug || Math.random().toString(36).slice(2, 8)).trim().toLowerCase());
       if (this.data.links.some(l => l.slug === slug)) throw new Error('That slug is already taken');
-      const link = { id: 'lnk-' + slug + Date.now(), slug, title: body.title || body.destination, destination: body.destination, tags: body.tags || [], campaign: body.campaign || '', utm: body.utm || {}, variants: body.variants || [], rules: body.rules || {}, domain: '', notes: body.notes || '', disabled: false, oneTime: !!body.oneTime, hasPassword: !!body.password, clickCount: 0, state: 'active', healthLabel: 'unchecked', createdAt: new Date().toISOString(), shortUrl: location.origin + location.pathname + '#/r/' + slug, expiresAt: body.expiresAt || null, maxClicks: body.maxClicks || null };
+      const link = { id: 'lnk-' + slug + Date.now(), slug, title: String(body.title || '').trim() || new URL(destination).hostname, destination, tags: Array.isArray(body.tags) ? body.tags : String(body.tags || '').split(',').map(x => x.trim()).filter(Boolean), campaign: body.campaign || '', utm: body.utm || {}, variants: body.variants || [], rules: body.rules || {}, domain: '', notes: body.notes || '', disabled: !!body.disabled, oneTime: !!body.oneTime, hasPassword: !!body.password, demoPassword: body.password || '', burnedAt: null, clickCount: 0, state: 'active', healthLabel: 'unchecked', createdAt: new Date().toISOString(), shortUrl: location.origin + location.pathname + '#/r/' + slug, expiresAt: body.expiresAt || null, maxClicks: body.maxClicks || null };
+      link.state = this.linkState(link);
       this.data.links.unshift(link); this.save(); return { link };
     }
     const linkMatch = route.match(/^\/api\/links\/([^/]+)(\/analytics|\/duplicate|\/health)?$/);
@@ -132,23 +179,51 @@ const Demo = {
       const link = this.data.links.find(l => l.id === linkMatch[1]);
       if (!link) throw new Error('Link not found');
       if (linkMatch[2] === '/analytics') return { link, analytics: this.aggregate(this.data.clicks.filter(c => c.linkId === link.id), Number(params.get('days') || 30)) };
-      if (method === 'PATCH') { Object.assign(link, body); this.save(); return { link }; }
+      if (method === 'PATCH') {
+        const patch = { ...body };
+        if (patch.slug !== undefined) {
+          patch.slug = this.validateSlug(String(patch.slug).trim().toLowerCase());
+          if (this.data.links.some(l => l.id !== link.id && l.slug === patch.slug)) throw new Error('That slug is already taken');
+        }
+        if (patch.destination !== undefined) patch.destination = this.normalizeDestination(patch.destination);
+        if (patch.password) { patch.hasPassword = true; patch.demoPassword = patch.password; }
+        delete patch.password; delete patch.id; delete patch.shortUrl; delete patch.clickCount;
+        Object.assign(link, patch);
+        link.shortUrl = location.origin + location.pathname + '#/r/' + link.slug;
+        link.state = this.linkState(link);
+        this.save(); return { link };
+      }
       if (method === 'DELETE') { this.data.links = this.data.links.filter(l => l.id !== link.id); this.save(); return { ok: true }; }
       if (linkMatch[2] === '/duplicate') return this.handle('POST', '/api/links', { ...link, slug: '', title: link.title + ' copy' });
       if (linkMatch[2] === '/health') { link.healthLabel = 'healthy'; return { link }; }
       return { link };
     }
     if (route === '/api/pages' && method === 'GET') return { pages: this.data.pages };
-    if (route === '/api/pages' && method === 'POST') { const page = { id: 'pg-' + Date.now(), ...body }; this.data.pages.unshift(page); this.save(); return { page }; }
+    if (route === '/api/pages' && method === 'POST') {
+      const handle = String(body.handle || '').trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9_.-]{1,39}$/.test(handle)) throw new Error('Handle must be 2-40 chars: lowercase letters, numbers, _ . or -');
+      if (this.data.pages.some(pg => pg.handle === handle)) throw new Error('That handle is already taken');
+      const page = { id: 'pg-' + Date.now(), ...body, handle, displayName: body.displayName || handle, theme: body.theme || 'aurora', accent: body.accent || '#6d28d9', blocks: body.blocks || [], published: body.published !== false };
+      this.data.pages.unshift(page); this.save(); return { page };
+    }
     const pageMatch = route.match(/^\/api\/pages\/([^/]+)$/);
     if (pageMatch) {
       const page = this.data.pages.find(p => p.id === pageMatch[1]);
       if (!page) throw new Error('Page not found');
-      if (method === 'PATCH') { Object.assign(page, body); this.save(); return { page }; }
+      if (method === 'PATCH') {
+        const patch = { ...body };
+        if (patch.handle !== undefined) {
+          patch.handle = String(patch.handle).trim().toLowerCase();
+          if (!/^[a-z0-9][a-z0-9_.-]{1,39}$/.test(patch.handle)) throw new Error('Handle must be 2-40 chars: lowercase letters, numbers, _ . or -');
+          if (this.data.pages.some(pg => pg.id !== page.id && pg.handle === patch.handle)) throw new Error('That handle is already taken');
+        }
+        delete patch.id;
+        Object.assign(page, patch); this.save(); return { page };
+      }
       if (method === 'DELETE') { this.data.pages = this.data.pages.filter(p => p.id !== page.id); this.save(); return { ok: true }; }
       return { page, stats: { views: 1842, uniques: 1204, referrers: [{ name: 'instagram.com', clicks: 842 }, { name: 'youtube.com', clicks: 521 }, { name: 'Direct', clicks: 479 }] } };
     }
-    if (route === '/api/public/page') { const page = this.data.pages.find(p => p.handle === params.get('handle')); if (!page) throw new Error('Page not found'); return { page }; }
+    if (route === '/api/public/page') { const page = this.data.pages.find(p => p.handle === String(params.get('handle') || '').toLowerCase() && p.published !== false); if (!page) throw new Error('Page not found'); return { page }; }
     if (route === '/api/tokens' && method === 'GET') return { tokens: this.data.tokens };
     if (route === '/api/tokens' && method === 'POST') { const rec = { id: 'tok-' + Date.now(), name: body.name || 'API token', prefix: 'lf_demo', createdAt: new Date().toISOString() }; this.data.tokens.unshift(rec); this.save(); return { token: 'lf_demo_' + Math.random().toString(36).slice(2, 18), record: rec }; }
     if (route.startsWith('/api/tokens/') && method === 'DELETE') { this.data.tokens = this.data.tokens.filter(tk => tk.id !== route.split('/')[3]); this.save(); return { ok: true }; }
@@ -159,13 +234,65 @@ const Demo = {
     if (route === '/api/domains' && method === 'POST') { const d = { id: 'dom-' + Date.now(), host: body.host, verified: false, txtRecord: 'linkforge-verify=demo' }; this.data.domains.unshift(d); this.save(); return { domain: d }; }
     if (route === '/api/admin/users') return { users: [{ id: 'demo', name: 'Demo Creator', email: 'demo@linkforge.local', role: 'admin' }] };
     if (route === '/api/admin/audit') return { audit: [{ at: new Date().toISOString(), actor: 'demo@linkforge.local', action: 'demo.started', detail: 'Static demo data' }] };
-    if (route === '/api/links/bulk' || route === '/api/links/import') {
-      const lines = String(body.text || '').split(/\r?\n/).filter(Boolean);
-      let created = 0; const errors = [];
-      for (const line of lines) { const [destination, slug, title] = line.split('|').map(s => (s || '').trim()); try { await this.handle('POST', '/api/links', { destination, slug, title }); created++; } catch (e) { errors.push({ error: e.message }); } }
-      return { created, errors, links: [] };
-    }
     throw new Error('Demo route not available: ' + route);
+  },
+  parseBulk(text) {
+    return String(text || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+      const [destination, slug, title] = line.split('|').map(s => (s || '').trim());
+      return { destination, slug: slug || '', title: title || '' };
+    });
+  },
+  parseImport(text, format = 'csv') {
+    const raw = String(text || '').trim();
+    if (!raw) return [];
+    if (format === 'json' || raw.startsWith('[') || raw.startsWith('{')) {
+      let data;
+      try { data = JSON.parse(raw); } catch { throw new Error('Import data is not valid JSON'); }
+      const rows = Array.isArray(data) ? data : (data.links || []);
+      return rows.map(r => ({
+        destination: r.destination || r.url || r.long_url || r.longUrl || '',
+        slug: r.slug || r.alias || r.backhalf || (r.short_url ? String(r.short_url).split('/').pop() : ''),
+        title: r.title || '', tags: r.tags || [], campaign: r.campaign || '',
+      })).filter(r => r.destination);
+    }
+    const parseLine = line => {
+      const cells = []; let cell = ''; let quoted = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (quoted) {
+          if (ch === '"' && line[i + 1] === '"') { cell += '"'; i++; }
+          else if (ch === '"') quoted = false;
+          else cell += ch;
+        } else if (ch === '"') quoted = true;
+        else if (ch === ',') { cells.push(cell.trim()); cell = ''; }
+        else cell += ch;
+      }
+      cells.push(cell.trim());
+      return cells;
+    };
+    const lines = raw.split(/\r?\n/).filter(line => line.trim());
+    if (!lines.length) return [];
+    const header = parseLine(lines[0]).map(h => h.toLowerCase());
+    const hasHeader = header.some(h => ['url', 'destination', 'long_url', 'long url', 'slug', 'alias', 'title'].includes(h));
+    const idx = name => header.indexOf(name);
+    const rows = (hasHeader ? lines.slice(1) : lines).map(line => {
+      const r = parseLine(line);
+      return hasHeader ? {
+        destination: r[idx('destination')] || r[idx('url')] || r[idx('long_url')] || r[idx('long url')] || '',
+        slug: r[idx('slug')] || r[idx('alias')] || r[idx('backhalf')] || '',
+        title: r[idx('title')] || '', tags: r[idx('tags')] || '', campaign: r[idx('campaign')] || '',
+      } : { destination: r[0] || '', slug: r[1] || '', title: r[2] || '', tags: r[3] || '', campaign: '' };
+    });
+    return rows.filter(r => String(r.destination).trim());
+  },
+  exportData(kind) {
+    this.init();
+    const csvCell = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const toCsv = rows => rows.map(row => row.map(csvCell).join(',')).join('\n') + '\n';
+    if (kind === 'links') return { filename: 'linkforge-links.csv', type: 'text/csv', content: toCsv([['slug', 'title', 'destination', 'tags', 'campaign', 'clicks', 'created_at'], ...this.data.links.map(l => [l.slug, l.title, l.destination, (l.tags || []).join(' '), l.campaign, l.clickCount || 0, l.createdAt])]) };
+    if (kind === 'clicks') return { filename: 'linkforge-clicks.csv', type: 'text/csv', content: toCsv([['at', 'slug', 'referrer', 'device', 'os', 'browser', 'country', 'source', 'variant'], ...this.data.clicks.map(c => [c.at, c.slug, c.referrer, c.device, c.os, c.browser, c.country, c.source, c.variant])]) };
+    const links = this.data.links.map(({ demoPassword, ...rest }) => rest);
+    return { filename: 'linkforge-backup.json', type: 'application/json', content: JSON.stringify({ exportedAt: new Date().toISOString(), links, pages: this.data.pages, clicks: this.data.clicks }, null, 2) };
   },
 };
 async function api(method, path, body) {
@@ -493,9 +620,9 @@ function linkModal(link = null) {
     </div>
   </form>`);
   $$('[data-close]').forEach(b => b.onclick = closeModal);
-  const del = $('[data-delete]'); if (del) del.onclick = async () => { if (confirm('Delete this link?')) { await api('DELETE', '/api/links/' + link.id); closeModal(); toast('Link deleted'); route(); } };
-  const dup = $('[data-duplicate]'); if (dup) dup.onclick = async () => { await api('POST', `/api/links/${link.id}/duplicate`); closeModal(); toast('Link duplicated'); route(); };
-  const health = $('[data-health]'); if (health) health.onclick = async () => { const r = await api('POST', `/api/links/${link.id}/health`); toast('Destination health: ' + r.link.healthLabel); };
+  const del = $('[data-delete]'); if (del) del.onclick = async () => { if (confirm('Delete this link?')) { try { await api('DELETE', '/api/links/' + link.id); closeModal(); toast('Link deleted'); route(); } catch (err) { toast(err.message, true); } } };
+  const dup = $('[data-duplicate]'); if (dup) dup.onclick = async () => { try { await api('POST', `/api/links/${link.id}/duplicate`); closeModal(); toast('Link duplicated'); route(); } catch (err) { toast(err.message, true); } };
+  const health = $('[data-health]'); if (health) health.onclick = async () => { try { const r = await api('POST', `/api/links/${link.id}/health`); toast('Destination health: ' + r.link.healthLabel); } catch (err) { toast(err.message, true); } };
   $('#link-form').addEventListener('submit', async e => {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.target));
@@ -629,6 +756,7 @@ function pageModal(page = null) {
       <label>Icon<select data-f="icon">${['link', 'play', 'book', 'video', 'send', 'youtube', 'heart', 'star', 'globe'].map(ic => `<option ${b.icon === ic ? 'selected' : ''}>${ic}</option>`).join('')}</select></label>
       <label>Title<input data-f="title" value="${esc(b.title || '')}" placeholder="Block title"></label>
       <label>URL<input data-f="url" value="${esc(b.url || '')}" placeholder="https://..."></label>
+      <label>Subtitle <span class="hint">optional</span><input data-f="text" value="${esc(b.text || '')}" placeholder="Small line under the title"></label>
     </div>
     <div class="row" style="margin-top:8px"><label class="row" style="font-weight:600"><span class="switch"><input type="checkbox" data-f="enabled" ${b.enabled !== false ? 'checked' : ''}><span></span></span> Visible</label>
     <span class="grow"></span><button class="btn small" type="button" data-up>Move up</button><button class="btn small danger" type="button" data-remove>Remove</button></div>`;
@@ -648,6 +776,7 @@ function pageModal(page = null) {
       icon: row.querySelector('[data-f="icon"]').value,
       title: row.querySelector('[data-f="title"]').value,
       url: row.querySelector('[data-f="url"]').value,
+      text: row.querySelector('[data-f="text"]').value,
       enabled: row.querySelector('[data-f="enabled"]').checked,
     })).filter(b => b.type === 'divider' || b.title || b.url);
     const payload = { handle: f.handle, displayName: f.displayName, bio: f.bio, theme: f.theme, accent: f.accent, avatarText: f.avatarText, blocks, published: true };
@@ -681,11 +810,13 @@ function viewQr() {
   ['qr-text', 'qr-fg', 'qr-bg', 'qr-logo'].forEach(idName => $('#' + idName).addEventListener('input', draw));
   draw();
   const svgText = () => window.LinkForgeQR.qrSvg($('#qr-text').value, { size: 1024, fg: $('#qr-fg').value, bg: $('#qr-bg').value, logoText: $('#qr-logo').value });
-  $('#qr-download').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([svgText()], { type: 'image/svg+xml' })); a.download = 'linkforge-qr.svg'; a.click(); };
+  $('#qr-download').onclick = () => { try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([svgText()], { type: 'image/svg+xml' })); a.download = 'linkforge-qr.svg'; a.click(); } catch (e) { toast(e.message, true); } };
   $('#qr-png').onclick = () => {
-    const img = new Image();
-    img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = 1024; c.getContext('2d').drawImage(img, 0, 0, 1024, 1024); const a = document.createElement('a'); a.href = c.toDataURL('image/png'); a.download = 'linkforge-qr.png'; a.click(); };
-    img.src = URL.createObjectURL(new Blob([svgText()], { type: 'image/svg+xml' }));
+    try {
+      const img = new Image();
+      img.onload = () => { const c = document.createElement('canvas'); c.width = c.height = 1024; c.getContext('2d').drawImage(img, 0, 0, 1024, 1024); const a = document.createElement('a'); a.href = c.toDataURL('image/png'); a.download = 'linkforge-qr.png'; a.click(); };
+      img.src = URL.createObjectURL(new Blob([svgText()], { type: 'image/svg+xml' }));
+    } catch (e) { toast(e.message, true); }
   };
 }
 async function viewCampaigns() {
@@ -731,7 +862,10 @@ async function viewSettings() {
       <div class="stack" style="margin-top:14px">${domains.domains.map(d => `<div><b>${esc(d.host)}</b> <span class="badge ${d.verified ? 'green' : 'amber'}">${d.verified ? 'verified' : 'pending'}</span><br><span class="muted small">TXT: <code>${esc(d.txtRecord)}</code></span></div>`).join('') || '<p class="muted">No custom domains yet.</p>'}</div></div>
     <div class="card"><h2>Export your data</h2><p class="muted">Everything is yours. Download anytime, no plan required.</p>
       <div class="stack">
-        ${DEMO ? '<p class="muted small">Exports run on the self-hosted server. In this demo, use Bulk/Import to move links.</p>' :
+        ${DEMO ? `<button class="btn" data-export="links">${icon('download', 17)} Links CSV</button>
+         <button class="btn" data-export="clicks">${icon('download', 17)} Clicks CSV</button>
+         <button class="btn" data-export="backup">${icon('download', 17)} Full backup JSON</button>
+         <p class="muted small">Demo exports download the data stored in your browser.</p>` :
         `<a class="btn" href="/api/export/links.csv">${icon('download', 17)} Links CSV</a>
          <a class="btn" href="/api/export/clicks.csv">${icon('download', 17)} Clicks CSV</a>
          <a class="btn" href="/api/export/backup.json">${icon('download', 17)} Full backup JSON</a>`}
@@ -743,9 +877,13 @@ async function viewSettings() {
   </div></div>`;
   $('#token-form').addEventListener('submit', async e => {
     e.preventDefault();
-    const r = await api('POST', '/api/tokens', { name: new FormData(e.target).get('name') });
-    $('#token-result').innerHTML = `<div class="card" style="background:var(--green-soft);margin-top:12px"><b>Copy your token now</b><br><code style="word-break:break-all">${esc(r.token)}</code><br><button class="btn small" data-copy="${esc(r.token)}">Copy token</button></div>`;
-    bindCopyButtons(); toast('Token created');
+    try {
+      const r = await api('POST', '/api/tokens', { name: new FormData(e.target).get('name') });
+      await renderApp('settings');
+      const slot = $('#token-result');
+      if (slot) slot.innerHTML = `<div class="card" style="background:var(--green-soft);margin-top:12px"><b>Copy your token now</b><br><code style="word-break:break-all">${esc(r.token)}</code><br><button class="btn small" data-copy="${esc(r.token)}">Copy token</button></div>`;
+      bindCopyButtons(); toast('Token created');
+    } catch (err) { toast(err.message, true); }
   });
   $('#webhook-form').addEventListener('submit', async e => {
     e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
@@ -754,6 +892,14 @@ async function viewSettings() {
   $('#domain-form').addEventListener('submit', async e => {
     e.preventDefault();
     try { await api('POST', '/api/domains', { host: new FormData(e.target).get('host') }); toast('Domain added'); route(); } catch (err) { toast(err.message, true); }
+  });
+  $$('[data-export]').forEach(b => b.onclick = () => {
+    const file = Demo.exportData(b.dataset.export);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([file.content], { type: file.type }));
+    a.download = file.filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast('Export downloaded: ' + file.filename);
   });
   $$('[data-del-token]').forEach(b => b.onclick = async () => { await api('DELETE', '/api/tokens/' + b.dataset.delToken); route(); });
   $$('[data-del-webhook]').forEach(b => b.onclick = async () => { await api('DELETE', '/api/webhooks/' + b.dataset.delWebhook); route(); });
@@ -793,10 +939,14 @@ async function renderRedirect(slug) {
     if (DEMO) {
       Demo.init();
       const link = Demo.data.links.find(l => l.slug === slug.toLowerCase());
-      if (!link || link.disabled) throw new Error('not found');
-      if (link.expiresAt && new Date(link.expiresAt) < new Date()) throw new Error('expired');
-      if (link.maxClicks && link.clickCount >= link.maxClicks) throw new Error('click limit reached');
+      if (!link || Demo.linkState(link) !== 'active') throw new Error('not found');
+      if (link.hasPassword) {
+        const given = typeof prompt === 'function' ? prompt('This link is password protected. Enter the password:') : '';
+        if (!given || (link.demoPassword && given !== link.demoPassword)) throw new Error('password required');
+      }
       link.clickCount = (link.clickCount || 0) + 1;
+      if (link.oneTime) link.burnedAt = new Date().toISOString();
+      link.state = Demo.linkState(link);
       Demo.data.clicks.push({ linkId: link.id, slug: link.slug, at: new Date().toISOString(), visitor: 'demo-visitor', referrer: document.referrer || 'direct', device: /Mobi/.test(navigator.userAgent) ? 'mobile' : 'desktop', os: '', browser: '', country: '', source: location.hash.includes('src=qr') ? 'qr' : 'link', variant: '', bot: false });
       Demo.save();
       destination = link.destination;
@@ -813,6 +963,12 @@ async function renderRedirect(slug) {
 /* ---------- Router ---------- */
 function route() {
   const hash = location.hash || '#/';
+  if (hash === '#features' || hash === '#compare') {
+    renderLanding();
+    const target = document.getElementById(hash.slice(1));
+    if (target && target.scrollIntoView) target.scrollIntoView({ behavior: 'smooth' });
+    return;
+  }
   const bioMatch = hash.match(/^#\/bio\/([a-z0-9_.-]+)/i) || location.pathname.match(/^\/@([a-z0-9_.-]+)/i);
   const redirMatch = hash.match(/^#\/r\/([a-z0-9_-]+)/i);
   if (redirMatch) return renderRedirect(redirMatch[1].toLowerCase());

@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.0.2 — 2026-12-17
+- Fix the GitHub Pages demo: relative asset paths, `#/r/<slug>` short-link
+  redirect route, and cache-busted demo assets.
+- Demo bulk create and CSV/JSON import now work (they were shadowed by the
+  single-link route); import parses CSV headers/quoted cells and JSON.
+- Demo exports (links CSV, clicks CSV, backup JSON) download from Settings.
+- Demo create/edit validates destinations and slugs like the server;
+  editing a slug updates the short URL and duplicate slugs/handles are
+  rejected. Link list tag filter and sorting work in the demo.
+- Demo password and one-time links are enforced on redirect; bio-page
+  block subtitles survive edits; `#features`/`#compare` anchors scroll.
+- Health endpoint and CLI report the real package version.
+- 47 tests, including static-demo regression tests.
+
 ## 1.0.1 — 2026-12-17
 - Fix Docker data volume ownership so the non-root server can write its data file (CI Docker smoke test).
 
